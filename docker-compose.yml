@@ -1,0 +1,107 @@
+version: '3.8'
+
+services:
+  bitcoind:
+    image: lncm/bitcoind:v26.0
+    container_name: bitcoin-wallet-bitcoind
+    command:
+      - "-regtest"
+      - "-server=1"
+      - "-rpcuser=bitcoin"
+      - "-rpcpassword=password"
+      - "-rpcallowip=0.0.0.0/0"
+      - "-rpcbind=0.0.0.0"
+      - "-fallbackfee=0.00001"
+      - "-txindex=1"
+      - "-zmqpubrawblock=tcp://0.0.0.0:28332"
+      - "-zmqpubrawtx=tcp://0.0.0.0:28333"
+    ports:
+      - "18443:18443"
+      - "18444:18444"
+    volumes:
+      - bitcoin-data:/root/.bitcoin
+    healthcheck:
+      test: ["CMD", "bitcoin-cli", "-regtest", "-rpcuser=bitcoin", "-rpcpassword=password", "getblockchaininfo"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - bitcoin-wallet
+
+  postgres:
+    image: postgres:15-alpine
+    container_name: bitcoin-wallet-postgres
+    environment:
+      POSTGRES_DB: bitcoin_wallet
+      POSTGRES_USER: wallet
+      POSTGRES_PASSWORD: wallet
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U wallet -d bitcoin_wallet"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    networks:
+      - bitcoin-wallet
+
+  app:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: bitcoin-wallet-app
+    depends_on:
+      bitcoind:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    environment:
+      # Wallet XPUB - replace with your own or use this test one
+      XPUB: tpubD6NzVbkrYhZ4XgiXtGrdW5XDAPFCL9h7we1vwNCpn8tGbBcgfVYjXyhWo4E1xkh56hjod1RhGjxbaTLV3X4FyWuejifB9jusQ46QzG87VKp
+      # Bitcoin RPC
+      BITCOIN_RPC_HOST: bitcoind
+      BITCOIN_RPC_PORT: 18443
+      BITCOIN_RPC_USER: bitcoin
+      BITCOIN_RPC_PASS: password
+      # Database
+      DATABASE_URL: postgres://wallet:wallet@postgres:5432/bitcoin_wallet?sslmode=disable
+      # Application
+      API_PORT: 8080
+      SCAN_INTERVAL: 10s
+      GAP_LIMIT: 20
+      LOG_LEVEL: info
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/api/v1/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    networks:
+      - bitcoin-wallet
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: bitcoin-wallet-frontend
+    depends_on:
+      app:
+        condition: service_healthy
+    ports:
+      - "3000:80"
+    networks:
+      - bitcoin-wallet
+    restart: unless-stopped
+
+volumes:
+  bitcoin-data:
+  postgres-data:
+
+networks:
+  bitcoin-wallet:
+    driver: bridge
+
